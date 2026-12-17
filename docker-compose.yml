@@ -1,0 +1,51 @@
+services:
+  # Joins your tailnet as its own device and is the only way into the app.
+  # Serves the frontend over HTTPS at https://<TS_HOSTNAME>.<your-tailnet>.ts.net
+  tailscale:
+    image: tailscale/tailscale:latest
+    container_name: mtg_tailscale
+    hostname: ${TS_HOSTNAME:-mtg-home}
+    environment:
+      - TS_AUTHKEY=${TS_AUTHKEY}
+      - TS_HOSTNAME=${TS_HOSTNAME:-mtg-home}
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_SERVE_CONFIG=/config/serve.json
+      - TS_USERSPACE=true
+    volumes:
+      - ./tailscale/state:/var/lib/tailscale   # device identity — never commit
+      - ./tailscale/serve.json:/config/serve.json:ro
+    ports:
+      # Local access on this machine only (not reachable from Wi-Fi/LAN)
+      - "127.0.0.1:5173:5173"
+    restart: unless-stopped
+
+  backend:
+    build: ./backend
+    container_name: mtg_backend
+    # No published ports: only reachable from the frontend over Docker's internal network
+    volumes:
+      - ./backend:/app
+      - mtg_db:/app/data
+    environment:
+      - DATABASE_URL=sqlite:////app/data/mtg_collection.db
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    container_name: mtg_frontend
+    # Share the tailscale container's network so `tailscale serve` can reach Vite on 127.0.0.1
+    network_mode: service:tailscale
+    volumes:
+      # Mount source so Vite hot-reloads edits (otherwise the image's build-time copy is served)
+      - ./frontend:/app
+      # Keep the container's own node_modules instead of the host's
+      - /app/node_modules
+    environment:
+      - API_PROXY_TARGET=http://backend:8008
+    depends_on:
+      - tailscale
+      - backend
+    restart: unless-stopped
+
+volumes:
+  mtg_db:
