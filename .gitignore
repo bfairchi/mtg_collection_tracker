@@ -1,0 +1,34 @@
+# Private notes with your real tailnet addresses — keep local
+ACCESS.md
+
+# Tailscale container state (holds the device's private key) — NEVER commit
+tailscale/state/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Database (local data, never commit)
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+backend/data/
+
+# Node / frontend build
+node_modules/
+frontend/dist/
+*.timestamp-*.mjs
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+*.log
