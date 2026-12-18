@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Column, Float, Integer, String, Text, DateTime
+from sqlalchemy import Boolean, Column, Float, ForeignKey, Integer, String, Text, DateTime, UniqueConstraint
 from sqlalchemy.sql import func
 from database import Base
 
@@ -144,5 +144,24 @@ class Deck(Base):
     name = Column(String, unique=True, index=True)
     format = Column(String)              # commander, modern, standard, etc.
     description = Column(Text)
+    color = Column(String)               # hex like "#e94560"; card borders use it
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+
+
+class DeckCard(Base):
+    """
+    A printing on a deck's list, independent of where the physical copy is.
+    One owned copy can be listed in several decks. Keyed by scryfall_id (the
+    exact printing/art), so two arts of the same card can belong to different decks.
+    """
+    __tablename__ = "deck_cards"
+    __table_args__ = (UniqueConstraint("deck_id", "scryfall_id"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    deck_id = Column(Integer, ForeignKey("decks.id", ondelete="CASCADE"), index=True, nullable=False)
+    scryfall_id = Column(String, index=True, nullable=False)
+    oracle_id = Column(String, index=True)
+    name = Column(String)
+    quantity = Column(Integer, default=1)
+    added_at = Column(DateTime(timezone=True), server_default=func.now())

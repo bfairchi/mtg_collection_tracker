@@ -3,6 +3,9 @@ import toast from "react-hot-toast";
 import { createDeck, getDecks, getLocations } from "../api/local";
 import type { Deck, StorageLocation } from "../types/api";
 import QuantityInput, { parseQuantity } from "./QuantityInput";
+import DeckColorPicker from "./DeckColorPicker";
+import { notifyDecksChanged } from "../events";
+import { nextDeckColor } from "../utils/deckColors";
 
 const DECK_PREFIX = "Deck: ";
 
@@ -14,6 +17,7 @@ export interface MoveTarget {
 interface Option extends MoveTarget {
   label: string;
   hint?: string;
+  color?: string;
 }
 
 interface Props {
@@ -37,6 +41,7 @@ export default function MoveToPicker({ currentLocationName, maxQuantity = 1, dis
   const [busy, setBusy] = useState(false);
   const [newDeckMode, setNewDeckMode] = useState(false);
   const [newDeckName, setNewDeckName] = useState("");
+  const [newDeckColor, setNewDeckColor] = useState<string | null>(null);
   const [moveQty, setMoveQty] = useState(String(maxQuantity));
   const askQty = maxQuantity > 1;
 
@@ -83,6 +88,7 @@ export default function MoveToPicker({ currentLocationName, maxQuantity = 1, dis
     setQuery("");
     setNewDeckMode(false);
     setNewDeckName("");
+    setNewDeckColor(null);
   };
 
   const { storageOptions, deckOptions } = useMemo(() => {
@@ -104,6 +110,7 @@ export default function MoveToPicker({ currentLocationName, maxQuantity = 1, dis
           location_name: `${DECK_PREFIX}${d.name}`,
           label: d.name,
           hint: d.format ?? undefined,
+          color: d.color,
         }))
         .filter(match),
     };
@@ -148,7 +155,8 @@ export default function MoveToPicker({ currentLocationName, maxQuantity = 1, dis
     if (count === null) return;
     setBusy(true);
     try {
-      const deck = await createDeck(name);
+      const deck = await createDeck(name, newDeckColor ?? nextDeckColor(decks));
+      notifyDecksChanged();
       await onSelect({ location_type: "deck", location_name: `${DECK_PREFIX}${deck.name}` }, count);
       close();
     } catch {
@@ -216,6 +224,13 @@ export default function MoveToPicker({ currentLocationName, maxQuantity = 1, dis
                   if (e.key === "Escape") setNewDeckMode(false);
                 }}
                 placeholder="e.g. Mono Red"
+                disabled={busy}
+              />
+              <div className="text-xs text-mtg-muted">Deck color</div>
+              <DeckColorPicker
+                value={newDeckColor ?? nextDeckColor(decks)}
+                onChange={setNewDeckColor}
+                usedColors={decks.map((d) => d.color)}
                 disabled={busy}
               />
               <div className="flex justify-end gap-2">
@@ -292,7 +307,10 @@ function Group({
           disabled={disabled}
           className="w-full text-left px-3 py-1.5 text-sm text-mtg-text hover:bg-white/5 flex justify-between gap-2"
         >
-          <span className="truncate">{o.label}</span>
+          <span className="truncate flex items-center gap-2">
+            {o.color && <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: o.color }} />}
+            {o.label}
+          </span>
           {o.hint && <span className="text-xs text-mtg-muted shrink-0">{o.hint}</span>}
         </button>
       ))}

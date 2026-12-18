@@ -1,11 +1,21 @@
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from database import get_db
-from models import Deck, OwnedCard
-from schemas import DeckCreate, DeckOut
+from models import Deck, DeckCard, OwnedCard
+from schemas import DeckCreate, DeckOut, DeckUpdate, OwnedCardOut
+from services.deck_lists import DECK_PREFIX, ensure_listed
 
 router = APIRouter(prefix="/decks", tags=["decks"])
+
+
+def _get_deck(db: Session, deck_id: int) -> Deck:
+    deck = db.query(Deck).filter(Deck.id == deck_id).first()
+    if not deck:
+        raise HTTPException(status_code=404, detail="Deck not found")
+    return deck
 
 
 @router.get("/", response_model=list[DeckOut])
@@ -15,9 +25,12 @@ def list_decks(db: Session = Depends(get_db)):
 
 @router.post("/", response_model=DeckOut, status_code=201)
 def create_deck(deck: DeckCreate, db: Session = Depends(get_db)):
+    deck.name = deck.name.strip()
+    if not deck.name:
+        raise HTTPException(status_code=422, detail="Deck name is required")
     existing = db.query(Deck).filter(Deck.name == deck.name).first()
     if existing:
-        return existing  # idempotent — return existing deck if name matches
+        return existing  # idempotent: return existing deck if name matches
     db_deck = Deck(**deck.model_dump())
     db.add(db_deck)
     db.commit()
@@ -25,22 +38,86 @@ def create_deck(deck: DeckCreate, db: Session = Depends(get_db)):
     return db_deck
 
 
-@router.get("/{deck_name}/cards")
+@router.patch("/{deck_id}", response_model=DeckOut)
+def update_deck(deck_id: int, update: DeckUpdate, db: Session = Depends(get_db)):
+    deck = _get_deck(db, deck_id)
+    changes = update.model_dump(exclude_unset=True)
+    new_name = (changes.pop("name", None) or "").strip()
+    if new_name and new_name != deck.name:
+        if db.query(Deck).filter(Deck.name == new_name).first():
+            raise HTTPException(status_code=409, detail=f'A deck named "{new_name}" already exists')
+        # Cards stored in the deck follow the rename
+        db.query(OwnedCard).filter(OwnedCard.location_name == f"{DECK_PREFIX}{deck.name}").update(
+            {OwnedCard.location_name: f"{DECK_PREFIX}{new_name}"}, synchronize_session=False
+        )
+        deck.name = new_name
+    for field, value in changes.items():
+        if field == "color" and value is None:
+            continue  # a deck always keeps a color
+        setattr(deck, field, value)
+    db.commit()
+    db.refresh(deck)
+    return deck
+
+
+@router.get("/memberships")
+def deck_memberships(db: Session = Depends(get_db)):
+    """
+    For every printing on at least one deck list:
+    {scryfall_id: {"deck_ids": [...], "owned": copies of that printing owned anywhere}}.
+    """
+    out: dict[str, dict] = {}
+    for deck_id, scryfall_id in db.query(DeckCard.deck_id, DeckCard.scryfall_id).all():
+        out.setdefault(scryfall_id, {"deck_ids": [], "owned": 0})["deck_ids"].append(deck_id)
+    if out:
+        owned = (
+            db.query(OwnedCard.scryfall_id, func.sum(func.coalesce(OwnedCard.quantity, 1)))
+            .filter(OwnedCard.scryfall_id.in_(out.keys()))
+            .group_by(OwnedCard.scryfall_id)
+            .all()
+        )
+        for scryfall_id, total in owned:
+            out[scryfall_id]["owned"] = int(total or 0)
+    return out
+
+
+@router.get("/{deck_name}/cards", response_model=list[OwnedCardOut])
 def cards_in_deck(deck_name: str, db: Session = Depends(get_db)):
-    location_name = f"Deck: {deck_name}"
-    cards = (
-        db.query(OwnedCard)
-        .filter(OwnedCard.location_name == location_name)
-        .order_by(OwnedCard.name)
-        .all()
-    )
-    return cards
+    """Owned copies stored in the deck, plus copies elsewhere of printings on its list."""
+    location_name = f"{DECK_PREFIX}{deck_name}"
+    deck = db.query(Deck).filter(Deck.name == deck_name).first()
+    cond = OwnedCard.location_name == location_name
+    if deck:
+        listed = db.query(DeckCard.scryfall_id).filter(DeckCard.deck_id == deck.id)
+        cond = or_(cond, OwnedCard.scryfall_id.in_(listed))
+    return db.query(OwnedCard).filter(cond).order_by(OwnedCard.name).all()
+
+
+class ListCardRequest(BaseModel):
+    scryfall_id: str
+    oracle_id: str | None = None
+    name: str | None = None
+
+
+@router.post("/{deck_id}/cards", status_code=204)
+def add_to_list(deck_id: int, req: ListCardRequest, db: Session = Depends(get_db)):
+    """Put a printing on a deck's list without moving any copy."""
+    deck = _get_deck(db, deck_id)
+    ensure_listed(db, deck, req.scryfall_id, req.oracle_id, req.name)
+    db.commit()
+
+
+@router.delete("/{deck_id}/cards/{scryfall_id}", status_code=204)
+def remove_from_list(deck_id: int, scryfall_id: str, db: Session = Depends(get_db)):
+    """Take a printing off a deck's list. Copies stored in the deck stay there."""
+    _get_deck(db, deck_id)
+    db.query(DeckCard).filter(DeckCard.deck_id == deck_id, DeckCard.scryfall_id == scryfall_id).delete()
+    db.commit()
 
 
 @router.delete("/{deck_id}", status_code=204)
 def delete_deck(deck_id: int, db: Session = Depends(get_db)):
-    deck = db.query(Deck).filter(Deck.id == deck_id).first()
-    if not deck:
-        raise HTTPException(status_code=404, detail="Deck not found")
+    deck = _get_deck(db, deck_id)
+    db.query(DeckCard).filter(DeckCard.deck_id == deck_id).delete()
     db.delete(deck)
     db.commit()

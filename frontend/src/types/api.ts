@@ -51,6 +51,8 @@ export interface Deck {
   name: string;
   format: string | null;
   description: string | null;
+  /** Hex color, e.g. "#e94560". Borders of cards stored in the deck use it. */
+  color: string;
   created_at: string | null;
   updated_at: string | null;
 }

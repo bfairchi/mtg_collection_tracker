@@ -11,3 +11,10 @@ export function notifyCollectionImported() {
   window.dispatchEvent(new Event(COLLECTION_IMPORTED));
   notifyCollectionChanged();
 }
+
+/** Fired when a deck is created, renamed, recolored or deleted, or a deck list changes. */
+export const DECKS_CHANGED = "decks-changed";
+
+export function notifyDecksChanged() {
+  window.dispatchEvent(new Event(DECKS_CHANGED));
+}

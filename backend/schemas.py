@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
 from datetime import datetime
 
@@ -148,14 +148,29 @@ class StorageLocationOut(StorageLocationCreate):
     model_config = {"from_attributes": True}
 
 
+HEX_COLOR = r"^#[0-9a-fA-F]{6}$"
+
+
 class DeckCreate(BaseModel):
     name: str
     format: Optional[str] = None
     description: Optional[str] = None
+    color: str = Field(pattern=HEX_COLOR)
 
 
-class DeckOut(DeckCreate):
+class DeckUpdate(BaseModel):
+    name: Optional[str] = None
+    format: Optional[str] = None
+    description: Optional[str] = None
+    color: Optional[str] = Field(default=None, pattern=HEX_COLOR)
+
+
+class DeckOut(BaseModel):
     id: int
+    name: str
+    format: Optional[str] = None
+    description: Optional[str] = None
+    color: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 

@@ -1,11 +1,14 @@
 import { useState } from "react";
-import { deleteCard, moveCard, updateCard } from "../api/local";
-import type { OwnedCard } from "../types/api";
+import { addToDeckList, deleteCard, moveCard, removeFromDeckList, updateCard } from "../api/local";
+import type { Deck, OwnedCard } from "../types/api";
 import toast from "react-hot-toast";
-import { notifyCollectionChanged } from "../events";
+import { notifyCollectionChanged, notifyDecksChanged } from "../events";
+import { useDeckInfo } from "../hooks/useDeckInfo";
 import { printLabels } from "../utils/printLabels";
 import QuantityInput, { parseQuantity } from "./QuantityInput";
 import MoveToPicker, { type MoveTarget } from "./MoveToPicker";
+
+const DECK_PREFIX = "Deck: ";
 
 interface Props {
   card: OwnedCard;
@@ -38,6 +41,43 @@ export default function OwnedCardBadge({ card, onRemoved, onUpdated, onAdded }: 
   const [zoomed, setZoomed] = useState(false);
   const images = faceImages(card);
   const image = images[face] ?? images[0];
+
+  // --- Decks: where this copy is, and every deck list the card is on ---
+  const deckInfo = useDeckInfo();
+  const currentDeck = card.location_name.startsWith(DECK_PREFIX)
+    ? deckInfo.byName.get(card.location_name.slice(DECK_PREFIX.length))
+    : undefined;
+  // Deck lists are per printing, so another art of this card can belong to other decks
+  const membership = deckInfo.memberships[card.scryfall_id];
+  const listedDecks = (membership?.deck_ids ?? [])
+    .map((id) => deckInfo.byId.get(id))
+    .filter((d): d is Deck => !!d && d.id !== currentDeck?.id)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const allDecks = currentDeck ? [currentDeck, ...listedDecks] : listedDecks;
+  const ownedCopies = membership?.owned ?? card.quantity;
+  const shortBy = allDecks.length - ownedCopies; // >0: more decks use this printing than copies owned
+  const addableDecks = deckInfo.decks.filter((d) => !allDecks.some((a) => a.id === d.id));
+
+  const handleAddToList = async (deckId: number) => {
+    const deck = deckInfo.byId.get(deckId);
+    try {
+      await addToDeckList(deckId, card.scryfall_id, card.oracle_id, card.name);
+      notifyDecksChanged();
+      toast.success(`${card.name} added to ${deck?.name ?? "deck"} list`);
+    } catch {
+      toast.error("Failed to add to deck list");
+    }
+  };
+
+  const handleRemoveFromList = async (deck: Deck) => {
+    try {
+      await removeFromDeckList(deck.id, card.scryfall_id);
+      notifyDecksChanged();
+      toast.success(`${card.name} removed from ${deck.name} list`);
+    } catch {
+      toast.error("Failed to remove from deck list");
+    }
+  };
 
   const handleQtyUpdate = async () => {
     const newQty = parseQuantity(qty);
@@ -102,7 +142,11 @@ export default function OwnedCardBadge({ card, onRemoved, onUpdated, onAdded }: 
   };
 
   return (
-    <div className="card-surface border-l-4 border-mtg-gold/60">
+    <div
+      className={`card-surface ${currentDeck ? "border-2 border-l-[6px]" : "border-l-4 border-mtg-gold/60"}`}
+      style={currentDeck ? { borderColor: currentDeck.color } : undefined}
+      title={currentDeck ? `In deck ${currentDeck.name}` : undefined}
+    >
       <button
         className="w-full text-left flex items-center gap-4"
         onClick={() => setExpanded((e) => !e)}
@@ -125,6 +169,21 @@ export default function OwnedCardBadge({ card, onRemoved, onUpdated, onAdded }: 
                 {l}
               </span>
             ))}
+            {allDecks.length > 0 && (
+              <span className="flex items-center gap-1 shrink-0" aria-label={`In decks: ${allDecks.map((d) => d.name).join(", ")}`}>
+                {allDecks.map((d) => (
+                  <span key={d.id} title={d.name} className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: d.color }} />
+                ))}
+              </span>
+            )}
+            {shortBy > 0 && (
+              <span
+                className="text-xs bg-yellow-500/20 text-yellow-300 px-1.5 py-0.5 rounded shrink-0"
+                title={`Used in ${allDecks.length} decks but you own ${ownedCopies}`}
+              >
+                Shared: {allDecks.length} decks / {ownedCopies} owned
+              </span>
+            )}
           </div>
           <div className="text-sm text-mtg-muted truncate">
             {card.location_name} · Qty: {card.quantity}
@@ -140,6 +199,47 @@ export default function OwnedCardBadge({ card, onRemoved, onUpdated, onAdded }: 
         </div>
         <span className="text-mtg-muted text-xs ml-2">{expanded ? "▲" : "▼"}</span>
       </button>
+
+      {expanded && (
+        <div className="mt-3 pt-3 border-t border-white/10 space-y-1.5 text-sm">
+          <div className="flex items-center gap-2">
+            <span className="text-mtg-muted w-28 shrink-0">Currently in</span>
+            {currentDeck && <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: currentDeck.color }} />}
+            <span className="font-semibold text-mtg-text truncate">{card.location_name}</span>
+          </div>
+          {listedDecks.map((d) => (
+            <div key={d.id} className="flex items-center gap-2">
+              <span className="text-mtg-muted w-28 shrink-0">Also in deck</span>
+              <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: d.color }} />
+              <span className="text-mtg-text truncate">{d.name}</span>
+              <button
+                onClick={() => handleRemoveFromList(d)}
+                className="ml-auto text-xs text-mtg-muted hover:text-mtg-accent"
+                title={`Take ${card.name} off the ${d.name} list`}
+              >
+                Remove from list
+              </button>
+            </div>
+          ))}
+          {addableDecks.length > 0 && (
+            <div className="flex items-center gap-2">
+              <span className="w-28 shrink-0" />
+              <select
+                className="input text-xs py-1 w-auto"
+                value=""
+                onChange={(e) => e.target.value && handleAddToList(Number(e.target.value))}
+              >
+                <option value="">+ Add to another deck list...</option>
+                {addableDecks.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+      )}
 
       {expanded && (
         <div className="mt-3 pt-3 border-t border-white/10 flex flex-col sm:flex-row gap-4">
