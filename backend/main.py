@@ -1,10 +1,12 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+import migrations
 from database import Base, engine
 from routers import cards, decks, imports, locations, scryfall
 
 Base.metadata.create_all(bind=engine)
+migrations.run(engine)
 
 app = FastAPI(title="MTG Collection Home", version="1.0.0")
 

@@ -1,11 +1,14 @@
 import { useState } from "react";
-import { deleteCard, moveCard, updateCard } from "../api/local";
-import type { OwnedCard } from "../types/api";
+import { addToDeckList, deleteCard, moveCard, removeCardFromDeck, removeFromDeckList, updateCard } from "../api/local";
+import type { Deck, OwnedCard } from "../types/api";
 import toast from "react-hot-toast";
-import { notifyCollectionChanged } from "../events";
+import { notifyCollectionChanged, notifyDecksChanged } from "../events";
+import { cardDecks, useDeckInfo } from "../hooks/useDeckInfo";
 import { printLabels } from "../utils/printLabels";
 import QuantityInput, { parseQuantity } from "./QuantityInput";
 import MoveToPicker, { type MoveTarget } from "./MoveToPicker";
+
+const DECK_PREFIX = "Deck: ";
 
 interface Props {
   card: OwnedCard;
@@ -13,6 +16,12 @@ interface Props {
   onUpdated?: (card: OwnedCard) => void;
   /** A new entry was created elsewhere (e.g. part of a stack moved). */
   onAdded?: (card: OwnedCard, afterId: number) => void;
+  /** Shown inside this deck's view: Remove takes the card out of the deck instead of deleting it. */
+  deck?: Deck;
+  /** Open with details showing. */
+  defaultExpanded?: boolean;
+  /** When given, clicking the header of the open card calls this instead of collapsing in place. */
+  onCollapse?: () => void;
 }
 
 /** Full-card image URLs for each face (two for double-faced cards). */
@@ -30,14 +39,61 @@ function faceImages(card: OwnedCard): { normal: string; large: string }[] {
   return normal ? [{ normal, large: card.image_uri_large ?? normal }] : [];
 }
 
-export default function OwnedCardBadge({ card, onRemoved, onUpdated, onAdded }: Props) {
-  const [expanded, setExpanded] = useState(false);
+export default function OwnedCardBadge({
+  card,
+  onRemoved,
+  onUpdated,
+  onAdded,
+  deck,
+  defaultExpanded = false,
+  onCollapse,
+}: Props) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [qty, setQty] = useState(String(card.quantity));
   const [saving, setSaving] = useState(false);
   const [face, setFace] = useState(0);
   const [zoomed, setZoomed] = useState(false);
   const images = faceImages(card);
   const image = images[face] ?? images[0];
+
+  // --- Decks: where this copy is, and every deck list the card is on ---
+  const deckInfo = useDeckInfo();
+  const { currentDeck, listedDecks, allDecks, ownedCopies, shortBy } = cardDecks(deckInfo, card);
+  const addableDecks = deckInfo.decks.filter((d) => !allDecks.some((a) => a.id === d.id));
+
+  // With spare copies, adding to another deck asks: move a copy there, or share this one?
+  const [pendingDeck, setPendingDeck] = useState<Deck | null>(null);
+  const hasSpare = card.quantity > 1;
+  const deckTarget = (d: Deck): MoveTarget => ({ location_type: "deck", location_name: `${DECK_PREFIX}${d.name}` });
+
+  const chooseDeckToAdd = (deckId: number) => {
+    const d = deckInfo.byId.get(deckId);
+    if (!d) return;
+    if (hasSpare) setPendingDeck(d);
+    else handleAddToList(deckId);
+  };
+
+  const handleAddToList = async (deckId: number) => {
+    setPendingDeck(null);
+    const deck = deckInfo.byId.get(deckId);
+    try {
+      await addToDeckList(deckId, card.scryfall_id, card.oracle_id, card.name);
+      notifyDecksChanged();
+      toast.success(`${card.name} added to ${deck?.name ?? "deck"} list`);
+    } catch {
+      toast.error("Failed to add to deck list");
+    }
+  };
+
+  const handleRemoveFromList = async (deck: Deck) => {
+    try {
+      await removeFromDeckList(deck.id, card.scryfall_id);
+      notifyDecksChanged();
+      toast.success(`${card.name} removed from ${deck.name} list`);
+    } catch {
+      toast.error("Failed to remove from deck list");
+    }
+  };
 
   const handleQtyUpdate = async () => {
     const newQty = parseQuantity(qty);
@@ -81,13 +137,34 @@ export default function OwnedCardBadge({ card, onRemoved, onUpdated, onAdded }: 
     }
   };
 
+  const handleRemoveFromDeck = async (fromDeck: Deck) => {
+    const storedHere = card.location_name === `${DECK_PREFIX}${fromDeck.name}`;
+    const what = `${card.quantity > 1 && storedHere ? `${card.quantity} × ` : ""}${card.name}`;
+    const question = storedHere
+      ? `Take ${what} out of ${fromDeck.name}? It goes back into your collection (Unsorted).`
+      : `Take ${card.name} off the ${fromDeck.name} list? The copy stays in ${card.location_name}.`;
+    if (!confirm(question)) return;
+    try {
+      const { moved_to } = await removeCardFromDeck(fromDeck.id, card.id);
+      onRemoved?.(card.id);
+      notifyCollectionChanged();
+      notifyDecksChanged();
+      toast.success(moved_to ? `${card.name} moved to ${moved_to}` : `${card.name} removed from ${fromDeck.name}`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to remove from deck");
+    }
+  };
+
   const handleDelete = async () => {
-    if (!confirm(`Remove ${card.name} from ${card.location_name}?`)) return;
+    if (deck) return handleRemoveFromDeck(deck);
+    const what = `${card.quantity > 1 ? `${card.quantity} × ` : ""}${card.name}`;
+    if (!confirm(`Delete ${what} (${card.location_name}) from your collection? This can't be undone.`)) return;
     try {
       await deleteCard(card.id);
       onRemoved?.(card.id);
       notifyCollectionChanged();
-      toast.success(`${card.name} removed`);
+      notifyDecksChanged();
+      toast.success(`${card.name} deleted`);
     } catch {
       toast.error("Failed to remove card");
     }
@@ -102,10 +179,16 @@ export default function OwnedCardBadge({ card, onRemoved, onUpdated, onAdded }: 
   };
 
   return (
-    <div className="card-surface border-l-4 border-mtg-gold/60">
+    <div
+      className={`card-surface ${
+        allDecks.length > 1 ? "border-[3px]" : currentDeck ? "border-2 border-l-[6px]" : "border-l-4 border-mtg-gold/60"
+      }`}
+      style={borderStyle(currentDeck, allDecks)}
+      title={allDecks.length > 0 ? `In deck${allDecks.length > 1 ? "s" : ""}: ${allDecks.map((d) => d.name).join(", ")}` : undefined}
+    >
       <button
         className="w-full text-left flex items-center gap-4"
-        onClick={() => setExpanded((e) => !e)}
+        onClick={() => (expanded && onCollapse ? onCollapse() : setExpanded((e) => !e))}
       >
         {card.image_uri_art_crop && (
           <img
@@ -125,6 +208,21 @@ export default function OwnedCardBadge({ card, onRemoved, onUpdated, onAdded }: 
                 {l}
               </span>
             ))}
+            {allDecks.length > 0 && (
+              <span className="flex items-center gap-1 shrink-0" aria-label={`In decks: ${allDecks.map((d) => d.name).join(", ")}`}>
+                {allDecks.map((d) => (
+                  <span key={d.id} title={d.name} className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: d.color }} />
+                ))}
+              </span>
+            )}
+            {shortBy > 0 && (
+              <span
+                className="text-xs bg-yellow-500/20 text-yellow-300 px-1.5 py-0.5 rounded shrink-0"
+                title={`Used in ${allDecks.length} decks but you own ${ownedCopies}`}
+              >
+                Shared: {allDecks.length} decks / {ownedCopies} owned
+              </span>
+            )}
           </div>
           <div className="text-sm text-mtg-muted truncate">
             {card.location_name} · Qty: {card.quantity}
@@ -140,6 +238,82 @@ export default function OwnedCardBadge({ card, onRemoved, onUpdated, onAdded }: 
         </div>
         <span className="text-mtg-muted text-xs ml-2">{expanded ? "▲" : "▼"}</span>
       </button>
+
+      {expanded && (
+        <div className="mt-3 pt-3 border-t border-white/10 space-y-1.5 text-sm">
+          <div className="flex items-center gap-2">
+            <span className="text-mtg-muted w-28 shrink-0">Currently in</span>
+            {currentDeck && <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: currentDeck.color }} />}
+            <span className="font-semibold text-mtg-text truncate">{card.location_name}</span>
+          </div>
+          {listedDecks.map((d) => (
+            <div key={d.id} className="flex items-center gap-2">
+              <span className="text-mtg-muted w-28 shrink-0">Also in deck</span>
+              <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: d.color }} />
+              <span className="text-mtg-text truncate">{d.name}</span>
+              <button
+                onClick={() => handleRemoveFromList(d)}
+                className="ml-auto text-xs text-mtg-muted hover:text-mtg-accent"
+                title={`Take ${card.name} off the ${d.name} list`}
+              >
+                Remove from list
+              </button>
+              {hasSpare && (
+                <button
+                  onClick={() => handleMove(deckTarget(d), 1)}
+                  disabled={saving}
+                  className="text-xs text-mtg-accent hover:underline disabled:opacity-40"
+                  title={`This entry has ${card.quantity} copies: put one in ${d.name}`}
+                >
+                  Move 1 copy there
+                </button>
+              )}
+            </div>
+          ))}
+          {addableDecks.length > 0 && (
+            <div className="flex items-center gap-2">
+              <span className="w-28 shrink-0" />
+              <select
+                className="input text-xs py-1 w-auto"
+                value=""
+                onChange={(e) => e.target.value && chooseDeckToAdd(Number(e.target.value))}
+                disabled={saving}
+              >
+                <option value="">+ Add to another deck list...</option>
+                {addableDecks.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          {pendingDeck && (
+            <div className="flex flex-wrap items-center gap-2 rounded border border-white/10 bg-white/5 px-2 py-1.5 text-xs">
+              <span className="text-mtg-text">
+                You have {card.quantity} copies here. Does {pendingDeck.name} get its own copy?
+              </span>
+              <button
+                onClick={() => {
+                  const d = pendingDeck;
+                  setPendingDeck(null);
+                  handleMove(deckTarget(d), 1);
+                }}
+                disabled={saving}
+                className="btn-primary text-xs py-1 px-2"
+              >
+                Move 1 copy to {pendingDeck.name}
+              </button>
+              <button onClick={() => handleAddToList(pendingDeck.id)} disabled={saving} className="btn-secondary text-xs py-1 px-2">
+                Share this copy
+              </button>
+              <button onClick={() => setPendingDeck(null)} className="text-mtg-muted hover:text-mtg-text">
+                Cancel
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {expanded && (
         <div className="mt-3 pt-3 border-t border-white/10 flex flex-col sm:flex-row gap-4">
@@ -198,7 +372,7 @@ export default function OwnedCardBadge({ card, onRemoved, onUpdated, onAdded }: 
               onSelect={handleMove}
             />
             <button onClick={handleDelete} className="ml-auto text-xs text-mtg-accent hover:text-red-400 transition-colors">
-              Remove
+              {deck ? "Remove from deck" : "Delete"}
             </button>
           </div>
           </div>
@@ -215,6 +389,45 @@ export default function OwnedCardBadge({ card, onRemoved, onUpdated, onAdded }: 
       )}
     </div>
   );
+}
+
+// Same as tailwind's mtg-surface: fills the inside so only the border shows the gradient
+const SURFACE = "#16213e";
+
+/**
+ * One deck: a solid border in its color.
+ * Two decks: the first (the deck holding the copy) wraps the left side and runs
+ * 75% across the top; the second wraps the right side and runs 75% across the
+ * bottom. Where they meet, the colors blend over a short gradient.
+ * Three or more: soft bands around the border, one per deck.
+ */
+function borderStyle(currentDeck: Deck | undefined, decks: Deck[]): React.CSSProperties | undefined {
+  const fill = `linear-gradient(${SURFACE}, ${SURFACE}) padding-box`;
+  if (decks.length === 2) {
+    const [a, b] = decks.map((d) => d.color);
+    return {
+      borderColor: "transparent",
+      background: [
+        fill,
+        // Top half: first color to ~75%, blending into the second
+        `linear-gradient(90deg, ${a} 0 65%, ${b} 85% 100%) top / 100% 51% no-repeat border-box`,
+        // Bottom half: second color from ~25%, so it covers 75% of the bottom edge
+        `linear-gradient(90deg, ${a} 0 15%, ${b} 35% 100%) bottom / 100% 51% no-repeat border-box`,
+      ].join(", "),
+    };
+  }
+  if (decks.length > 2) {
+    const step = 100 / decks.length;
+    const blend = step * 0.2; // soft edge between neighbouring colors
+    const stops = decks
+      .map((d, i) => `${d.color} ${i === 0 ? 0 : i * step + blend}% ${i === decks.length - 1 ? 100 : (i + 1) * step - blend}%`)
+      .join(", ");
+    return {
+      borderColor: "transparent",
+      background: `${fill}, linear-gradient(90deg, ${stops}) border-box`,
+    };
+  }
+  return currentDeck ? { borderColor: currentDeck.color } : undefined;
 }
 
 function Row({ label, value }: { label: string; value: string }) {

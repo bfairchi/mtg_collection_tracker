@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
 from datetime import datetime
 
@@ -148,14 +148,38 @@ class StorageLocationOut(StorageLocationCreate):
     model_config = {"from_attributes": True}
 
 
+HEX_COLOR = r"^#[0-9a-fA-F]{6}$"
+
+
 class DeckCreate(BaseModel):
     name: str
     format: Optional[str] = None
     description: Optional[str] = None
+    color: str = Field(pattern=HEX_COLOR)
 
 
-class DeckOut(DeckCreate):
+class DeckUpdate(BaseModel):
+    name: Optional[str] = None
+    format: Optional[str] = None
+    description: Optional[str] = None
+    color: Optional[str] = Field(default=None, pattern=HEX_COLOR)
+    # A printing owned in (or listed for) the deck; null clears the commander
+    commander_scryfall_id: Optional[str] = None
+
+
+class DeckOut(BaseModel):
     id: int
+    name: str
+    format: Optional[str] = None
+    description: Optional[str] = None
+    color: Optional[str] = None
+    commander_scryfall_id: Optional[str] = None
+    commander_name: Optional[str] = None
+    commander_image: Optional[str] = None
+    # Copies stored in the deck, by quantity
+    card_count: int = 0
+    # All cards associated with the deck: stored in it plus listed cards stored elsewhere
+    total_count: int = 0
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 

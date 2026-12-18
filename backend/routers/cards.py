@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from database import get_db
 from models import OwnedCard
 from schemas import OwnedCardCreate, OwnedCardOut, OwnedCardUpdate
+from services.deck_lists import deck_for_location, ensure_listed, prune_orphan_listings
 
 router = APIRouter(prefix="/cards", tags=["cards"])
 
@@ -117,6 +118,9 @@ def add_card(card: OwnedCardCreate, db: Session = Depends(get_db)):
     """Add a card to the collection."""
     db_card = OwnedCard(**card.model_dump())
     db.add(db_card)
+    deck = deck_for_location(db, card.location_name)
+    if deck:
+        ensure_listed(db, deck, card.scryfall_id, card.oracle_id, card.name)
     db.commit()
     db.refresh(db_card)
     return db_card
@@ -137,6 +141,9 @@ def update_card(card_id: int, update: OwnedCardUpdate, db: Session = Depends(get
         raise HTTPException(status_code=404, detail="Card not found")
     for field, value in update.model_dump(exclude_unset=True).items():
         setattr(card, field, value)
+    deck = deck_for_location(db, card.location_name)
+    if deck:
+        ensure_listed(db, deck, card.scryfall_id, card.oracle_id, card.name)
     db.commit()
     db.refresh(card)
     return card
@@ -206,6 +213,12 @@ def move_card(card_id: int, req: MoveRequest, db: Session = Depends(get_db)):
         )
         db.add(dest)
 
+    # Moving a copy into a deck puts the card on that deck's list.
+    # Moving it out keeps it listed: the deck still uses the card.
+    deck = deck_for_location(db, dest_name)
+    if deck:
+        ensure_listed(db, deck, src.scryfall_id, src.oracle_id, src.name)
+
     source_left = None
     if dest is not src:
         if count == have:
@@ -232,4 +245,6 @@ def delete_card(card_id: int, db: Session = Depends(get_db)):
     if not card:
         raise HTTPException(status_code=404, detail="Card not found")
     db.delete(card)
+    db.flush()
+    prune_orphan_listings(db, [card.scryfall_id])  # last copy gone: no deck uses it anymore
     db.commit()

@@ -6,6 +6,9 @@ import QuantityInput, { parseQuantity } from "../components/QuantityInput";
 import { addCard, getLocations, getDecks, createLocation, createDeck } from "../api/local";
 import type { ScryfallCard } from "../types/scryfall";
 import type { StorageLocation, Deck } from "../types/api";
+import DeckColorPicker from "../components/DeckColorPicker";
+import { notifyDecksChanged } from "../events";
+import { nextDeckColor } from "../utils/deckColors";
 
 type LocationMode = "storage" | "deck";
 const CONDITIONS = ["NM", "LP", "MP", "HP", "DMG"] as const;
@@ -23,6 +26,7 @@ export default function AddCardPage() {
   const [newLocationType, setNewLocationType] = useState("binder");
   const [newDeckName, setNewDeckName] = useState("");
   const [newDeckFormat, setNewDeckFormat] = useState("");
+  const [newDeckColor, setNewDeckColor] = useState<string | null>(null);
   const [condition, setCondition] = useState<string>("NM");
   const [foil, setFoil] = useState(false);
   const [quantity, setQuantity] = useState("1");
@@ -62,7 +66,8 @@ export default function AddCardPage() {
       if (locationName === "__new__") {
         if (!newDeckName.trim()) { toast.error("Enter a deck name"); return; }
         try {
-          await createDeck(newDeckName.trim(), newDeckFormat || undefined);
+          await createDeck(newDeckName.trim(), newDeckColor ?? nextDeckColor(decks), newDeckFormat || undefined);
+          notifyDecksChanged();
           finalLocationName = `Deck: ${newDeckName.trim()}`;
         } catch (e: unknown) {
           toast.error(e instanceof Error ? e.message : "Failed to create deck");
@@ -208,6 +213,14 @@ export default function AddCardPage() {
                   value={newDeckFormat}
                   onChange={(e) => setNewDeckFormat(e.target.value)}
                 />
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-xs text-mtg-muted">Deck color</span>
+                  <DeckColorPicker
+                    value={newDeckColor ?? nextDeckColor(decks)}
+                    onChange={setNewDeckColor}
+                    usedColors={decks.map((d) => d.color)}
+                  />
+                </div>
               </div>
             )}
           </div>
