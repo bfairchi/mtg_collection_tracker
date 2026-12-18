@@ -16,9 +16,14 @@ async def search_prints(name: str) -> list[dict]:
     and would otherwise collapse into a single result. Follows pagination,
     since cards with many printings span several 175-card pages.
     """
+    # Search by the front face only. Multi-face names don't match every printing:
+    # e.g. the borderless reversible Marang River Regent is named
+    # "Marang River Regent // Coil and Catch // Marang River Regent", so an exact
+    # search on "Marang River Regent // Coil and Catch" silently drops it.
+    front = name.split(" // ")[0].strip()
     url: str | None = f"{SCRYFALL_BASE}/cards/search"
     params: dict | None = {
-        "q": f'!"{name}" game:paper',
+        "q": f'!"{front}" game:paper',
         "unique": "prints",
         "order": "released",
         "dir": "asc",
