@@ -455,6 +455,7 @@ export default function DecksPage() {
                       <OwnedCardBadge
                         key={card.id}
                         card={card}
+                        deck={deck}
                         onRemoved={(id) => setDeckCards((prev) => prev.filter((c) => c.id !== id))}
                         // A copy moved out stays here: the card is still on this deck's list
                         onUpdated={(u) => setDeckCards((prev) => prev.map((c) => (c.id === u.id ? u : c)))}

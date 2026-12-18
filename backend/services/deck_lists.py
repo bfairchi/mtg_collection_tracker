@@ -2,9 +2,27 @@ from fastapi import HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from models import Deck, DeckCard, OwnedCard
+from models import Deck, DeckCard, OwnedCard, StorageLocation
 
 DECK_PREFIX = "Deck: "
+# Where cards taken out of a deck go back into the collection
+UNSORTED = "Unsorted"
+
+
+def ensure_unsorted(db: Session) -> None:
+    """Create the Unsorted storage location if it doesn't exist (does not commit)."""
+    if not db.query(StorageLocation).filter(StorageLocation.name == UNSORTED).first():
+        db.add(StorageLocation(name=UNSORTED, location_type="other", description="Cards taken out of decks"))
+
+
+def prune_orphan_listings(db: Session, scryfall_ids) -> None:
+    """
+    Drop deck listings of printings you no longer own any copy of, so deleted
+    cards stop counting toward decks (does not commit; flush first).
+    """
+    for sid in set(scryfall_ids):
+        if sid and not db.query(OwnedCard.id).filter(OwnedCard.scryfall_id == sid).first():
+            db.query(DeckCard).filter(DeckCard.scryfall_id == sid).delete(synchronize_session=False)
 
 
 def deck_for_location(db: Session, location_name: str | None) -> Deck | None:
@@ -39,28 +57,38 @@ def deck_card_counts(db: Session) -> dict[int, tuple[int, int]]:
     """
     {deck_id: (stored, total)}, counting quantity (4 Swamps of one art = 4).
     stored: copies kept in the deck itself.
-    total: every card associated with the deck. Per printing, the copies stored
-    in it or the quantity on its list, whichever is higher, so shared copies
-    stored in another deck count here too.
+    total: stored plus listed cards whose copies are kept somewhere else (shared).
+    Only copies that exist count: a listed printing you don't own adds nothing,
+    so every card in the total can be found in the deck's expanded view.
     """
     decks = {f"{DECK_PREFIX}{name}": deck_id for deck_id, name in db.query(Deck.id, Deck.name)}
-    stored_by_printing: dict[tuple[int, str], int] = {}
+    stored: dict[tuple[int, str], int] = {}
     rows = (
         db.query(OwnedCard.location_name, OwnedCard.scryfall_id, func.sum(func.coalesce(OwnedCard.quantity, 1)))
         .filter(OwnedCard.location_name.in_(decks.keys()))
         .group_by(OwnedCard.location_name, OwnedCard.scryfall_id)
     )
     for loc, sid, qty in rows:
-        stored_by_printing[(decks[loc], sid)] = int(qty or 0)
-    total_by_printing = dict(stored_by_printing)
-    for deck_id, sid, qty in db.query(DeckCard.deck_id, DeckCard.scryfall_id, DeckCard.quantity):
-        key = (deck_id, sid)
-        total_by_printing[key] = max(total_by_printing.get(key, 0), qty or 1)
-    counts: dict[int, tuple[int, int]] = {}
-    for (deck_id, sid), total in total_by_printing.items():
-        stored, prev_total = counts.get(deck_id, (0, 0))
-        counts[deck_id] = (stored + stored_by_printing.get((deck_id, sid), 0), prev_total + total)
-    return counts
+        stored[(decks[loc], sid)] = int(qty or 0)
+    owned = {
+        sid: int(qty or 0)
+        for sid, qty in db.query(OwnedCard.scryfall_id, func.sum(func.coalesce(OwnedCard.quantity, 1)))
+        .group_by(OwnedCard.scryfall_id)
+    }
+
+    counts: dict[int, list[int]] = {}
+    for (deck_id, _), qty in stored.items():
+        c = counts.setdefault(deck_id, [0, 0])
+        c[0] += qty
+        c[1] += qty
+    for deck_id, sid, listed in db.query(DeckCard.deck_id, DeckCard.scryfall_id, DeckCard.quantity):
+        here = stored.get((deck_id, sid), 0)
+        still_needed = max(0, (listed or 1) - here)
+        kept_elsewhere = owned.get(sid, 0) - here
+        away = min(still_needed, max(0, kept_elsewhere))
+        if away:
+            counts.setdefault(deck_id, [0, 0])[1] += away
+    return {deck_id: (c[0], c[1]) for deck_id, c in counts.items()}
 
 
 def deck_links(db: Session) -> list[dict]:

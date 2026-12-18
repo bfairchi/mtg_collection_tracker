@@ -6,7 +6,15 @@ from sqlalchemy.orm import Session
 from database import get_db
 from models import Deck, DeckCard, OwnedCard
 from schemas import DeckCreate, DeckOut, DeckUpdate, OwnedCardOut
-from services.deck_lists import DECK_PREFIX, check_color_free, deck_card_counts, deck_links, ensure_listed
+from services.deck_lists import (
+    DECK_PREFIX,
+    UNSORTED,
+    check_color_free,
+    deck_card_counts,
+    deck_links,
+    ensure_listed,
+    ensure_unsorted,
+)
 
 router = APIRouter(prefix="/decks", tags=["decks"])
 
@@ -141,6 +149,42 @@ def remove_from_list(deck_id: int, scryfall_id: str, db: Session = Depends(get_d
     _get_deck(db, deck_id)
     db.query(DeckCard).filter(DeckCard.deck_id == deck_id, DeckCard.scryfall_id == scryfall_id).delete()
     db.commit()
+
+
+@router.post("/{deck_id}/remove-card/{card_id}")
+def remove_card_from_deck(deck_id: int, card_id: int, db: Session = Depends(get_db)):
+    """
+    Take an owned card out of a deck without deleting it.
+    A copy stored in the deck goes back into the collection (Unsorted storage).
+    The printing comes off the deck's list unless the deck still stores other
+    copies of it. A shared copy stored elsewhere just comes off the list.
+    Returns {"moved_to": "Unsorted" | null}.
+    """
+    from routers.cards import MoveRequest, move_card
+
+    deck = _get_deck(db, deck_id)
+    card = db.query(OwnedCard).filter(OwnedCard.id == card_id).first()
+    if not card:
+        raise HTTPException(status_code=404, detail="Card not found")
+    location_name = f"{DECK_PREFIX}{deck.name}"
+    sid = card.scryfall_id
+    moved_to = None
+    if card.location_name == location_name:
+        ensure_unsorted(db)
+        db.commit()
+        move_card(card.id, MoveRequest(location_type="storage", location_name=UNSORTED), db)
+        moved_to = UNSORTED
+    still_stored = (
+        db.query(OwnedCard.id)
+        .filter(OwnedCard.location_name == location_name, OwnedCard.scryfall_id == sid)
+        .first()
+    )
+    if not still_stored:
+        db.query(DeckCard).filter(DeckCard.deck_id == deck.id, DeckCard.scryfall_id == sid).delete()
+    if deck.commander_scryfall_id == sid and not still_stored:
+        deck.commander_scryfall_id = deck.commander_name = deck.commander_image = None
+    db.commit()
+    return {"moved_to": moved_to}
 
 
 @router.delete("/{deck_id}", status_code=204)

@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from models import Deck, DeckCard, OwnedCard
 from schemas import HEX_COLOR, OwnedCardCreate
-from services.deck_lists import check_color_free, free_color
+from services.deck_lists import check_color_free, free_color, prune_orphan_listings
 from services.importer import parse_list, resolve
 from services.scryfall import flatten_card
 
@@ -208,6 +208,9 @@ async def import_deck(req: ImportRequest, db: Session = Depends(get_db)):
         )
     for card in merged.values():
         db.add(OwnedCard(**card.model_dump()))
+    db.flush()
+    # Replaced copies may have been the last of their printing that other decks shared
+    prune_orphan_listings(db, [row.scryfall_id for row in existing])
     db.commit()
 
     summary["imported"] = True

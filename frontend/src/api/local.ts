@@ -113,6 +113,11 @@ export function addToDeckList(deckId: number, scryfallId: string, oracleId?: str
   });
 }
 
+/** Take a card out of a deck: a copy stored there goes to Unsorted storage, never deleted. */
+export function removeCardFromDeck(deckId: number, cardId: number): Promise<{ moved_to: string | null }> {
+  return req(`/decks/${deckId}/remove-card/${cardId}`, { method: "POST" });
+}
+
 export function removeFromDeckList(deckId: number, scryfallId: string): Promise<void> {
   return req(`/decks/${deckId}/cards/${encodeURIComponent(scryfallId)}`, { method: "DELETE" });
 }

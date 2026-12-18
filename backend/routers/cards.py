@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from database import get_db
 from models import OwnedCard
 from schemas import OwnedCardCreate, OwnedCardOut, OwnedCardUpdate
-from services.deck_lists import deck_for_location, ensure_listed
+from services.deck_lists import deck_for_location, ensure_listed, prune_orphan_listings
 
 router = APIRouter(prefix="/cards", tags=["cards"])
 
@@ -245,4 +245,6 @@ def delete_card(card_id: int, db: Session = Depends(get_db)):
     if not card:
         raise HTTPException(status_code=404, detail="Card not found")
     db.delete(card)
+    db.flush()
+    prune_orphan_listings(db, [card.scryfall_id])  # last copy gone: no deck uses it anymore
     db.commit()
