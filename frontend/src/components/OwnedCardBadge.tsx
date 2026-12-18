@@ -3,7 +3,7 @@ import { addToDeckList, deleteCard, moveCard, removeCardFromDeck, removeFromDeck
 import type { Deck, OwnedCard } from "../types/api";
 import toast from "react-hot-toast";
 import { notifyCollectionChanged, notifyDecksChanged } from "../events";
-import { useDeckInfo } from "../hooks/useDeckInfo";
+import { cardDecks, useDeckInfo } from "../hooks/useDeckInfo";
 import { printLabels } from "../utils/printLabels";
 import QuantityInput, { parseQuantity } from "./QuantityInput";
 import MoveToPicker, { type MoveTarget } from "./MoveToPicker";
@@ -18,6 +18,10 @@ interface Props {
   onAdded?: (card: OwnedCard, afterId: number) => void;
   /** Shown inside this deck's view: Remove takes the card out of the deck instead of deleting it. */
   deck?: Deck;
+  /** Open with details showing. */
+  defaultExpanded?: boolean;
+  /** When given, clicking the header of the open card calls this instead of collapsing in place. */
+  onCollapse?: () => void;
 }
 
 /** Full-card image URLs for each face (two for double-faced cards). */
@@ -35,8 +39,16 @@ function faceImages(card: OwnedCard): { normal: string; large: string }[] {
   return normal ? [{ normal, large: card.image_uri_large ?? normal }] : [];
 }
 
-export default function OwnedCardBadge({ card, onRemoved, onUpdated, onAdded, deck }: Props) {
-  const [expanded, setExpanded] = useState(false);
+export default function OwnedCardBadge({
+  card,
+  onRemoved,
+  onUpdated,
+  onAdded,
+  deck,
+  defaultExpanded = false,
+  onCollapse,
+}: Props) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [qty, setQty] = useState(String(card.quantity));
   const [saving, setSaving] = useState(false);
   const [face, setFace] = useState(0);
@@ -46,18 +58,7 @@ export default function OwnedCardBadge({ card, onRemoved, onUpdated, onAdded, de
 
   // --- Decks: where this copy is, and every deck list the card is on ---
   const deckInfo = useDeckInfo();
-  const currentDeck = card.location_name.startsWith(DECK_PREFIX)
-    ? deckInfo.byName.get(card.location_name.slice(DECK_PREFIX.length))
-    : undefined;
-  // Deck lists are per printing, so another art of this card can belong to other decks
-  const membership = deckInfo.memberships[card.scryfall_id];
-  const listedDecks = (membership?.deck_ids ?? [])
-    .map((id) => deckInfo.byId.get(id))
-    .filter((d): d is Deck => !!d && d.id !== currentDeck?.id)
-    .sort((a, b) => a.name.localeCompare(b.name));
-  const allDecks = currentDeck ? [currentDeck, ...listedDecks] : listedDecks;
-  const ownedCopies = membership?.owned ?? card.quantity;
-  const shortBy = allDecks.length - ownedCopies; // >0: more decks use this printing than copies owned
+  const { currentDeck, listedDecks, allDecks, ownedCopies, shortBy } = cardDecks(deckInfo, card);
   const addableDecks = deckInfo.decks.filter((d) => !allDecks.some((a) => a.id === d.id));
 
   // With spare copies, adding to another deck asks: move a copy there, or share this one?
@@ -187,7 +188,7 @@ export default function OwnedCardBadge({ card, onRemoved, onUpdated, onAdded, de
     >
       <button
         className="w-full text-left flex items-center gap-4"
-        onClick={() => setExpanded((e) => !e)}
+        onClick={() => (expanded && onCollapse ? onCollapse() : setExpanded((e) => !e))}
       >
         {card.image_uri_art_crop && (
           <img

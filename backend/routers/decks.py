@@ -119,14 +119,31 @@ def deck_memberships(db: Session = Depends(get_db)):
 
 @router.get("/{deck_name}/cards", response_model=list[OwnedCardOut])
 def cards_in_deck(deck_name: str, db: Session = Depends(get_db)):
-    """Owned copies stored in the deck, plus copies elsewhere of printings on its list."""
+    """
+    Owned copies stored in the deck, plus copies kept elsewhere of printings on
+    its list that the deck doesn't hold enough of itself (shared or missing).
+    """
     location_name = f"{DECK_PREFIX}{deck_name}"
+    stored = db.query(OwnedCard).filter(OwnedCard.location_name == location_name).order_by(OwnedCard.name).all()
     deck = db.query(Deck).filter(Deck.name == deck_name).first()
-    cond = OwnedCard.location_name == location_name
-    if deck:
-        listed = db.query(DeckCard.scryfall_id).filter(DeckCard.deck_id == deck.id)
-        cond = or_(cond, OwnedCard.scryfall_id.in_(listed))
-    return db.query(OwnedCard).filter(cond).order_by(OwnedCard.name).all()
+    if not deck:
+        return stored
+    held: dict[str, int] = {}
+    for c in stored:
+        held[c.scryfall_id] = held.get(c.scryfall_id, 0) + (c.quantity or 1)
+    short = [
+        sid
+        for sid, listed in db.query(DeckCard.scryfall_id, DeckCard.quantity).filter(DeckCard.deck_id == deck.id)
+        if held.get(sid, 0) < (listed or 1)
+    ]
+    elsewhere = (
+        db.query(OwnedCard)
+        .filter(OwnedCard.scryfall_id.in_(short), OwnedCard.location_name != location_name)
+        .all()
+        if short
+        else []
+    )
+    return sorted(stored + elsewhere, key=lambda c: c.name or "")
 
 
 class ListCardRequest(BaseModel):

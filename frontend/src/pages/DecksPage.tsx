@@ -3,9 +3,11 @@ import toast from "react-hot-toast";
 import { getDecks, getDeckLinks, createDeck, deleteDeck, getCardsInDeck, updateDeck, type DeckLink } from "../api/local";
 import type { Deck, OwnedCard } from "../types/api";
 import OwnedCardBadge from "../components/OwnedCardBadge";
+import DeckCardRow from "../components/DeckCardRow";
 import DeckColorPicker from "../components/DeckColorPicker";
 import { COLLECTION_CHANGED, COLLECTION_IMPORTED, DECKS_CHANGED, notifyDecksChanged } from "../events";
 import { colorTaken, nextDeckColor } from "../utils/deckColors";
+import { sectionCards } from "../utils/cardTypes";
 
 const FORMATS = ["Commander", "Standard", "Pioneer", "Modern", "Legacy", "Vintage", "Pauper", "Brawl", "Oathbreaker", "Casual"];
 
@@ -38,6 +40,15 @@ export default function DecksPage() {
   const [openDeck, setOpenDeck] = useState<string | null>(null);
   const [deckCards, setDeckCards] = useState<OwnedCard[]>([]);
   const [cardsLoading, setCardsLoading] = useState(false);
+  const [openCardId, setOpenCardId] = useState<number | null>(null); // card showing full details
+  const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set());
+  const toggleSection = (key: string) =>
+    setCollapsedSections((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
 
   useEffect(() => {
     const load = () =>
@@ -94,6 +105,7 @@ export default function DecksPage() {
       return;
     }
     setOpenDeck(deckName);
+    setOpenCardId(null);
     setDeckCards([]);
     setCardsLoading(true);
     try {
@@ -451,12 +463,35 @@ export default function DecksPage() {
                       {cardCount} card{cardCount !== 1 ? "s" : ""} in the deck
                       {elsewhereCount > 0 && ` · ${elsewhereCount} listed card${elsewhereCount !== 1 ? "s" : ""} stored elsewhere`}
                     </div>
-                    {deckCards.map((card) => (
+                    <div className="space-y-3">
+                    {sectionCards(deckCards, deck.commander_scryfall_id).map((section) => (
+                    <section key={section.key}>
+                      <button
+                        type="button"
+                        onClick={() => toggleSection(section.key)}
+                        aria-expanded={!collapsedSections.has(section.key)}
+                        className="w-full flex items-center gap-2 py-1 mb-1 border-b border-white/10 text-left text-xs uppercase tracking-wider text-mtg-muted hover:text-mtg-text"
+                      >
+                        <span className="w-3">{collapsedSections.has(section.key) ? "▸" : "▾"}</span>
+                        <span className="font-semibold text-mtg-gold">{section.title}</span>
+                        <span className="tabular-nums">({section.count})</span>
+                      </button>
+                    {!collapsedSections.has(section.key) && (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-3 gap-y-1">
+                    {section.cards.map((card) =>
+                      openCardId !== card.id ? (
+                        <DeckCardRow key={card.id} card={card} deck={deck} onOpen={() => setOpenCardId(card.id)} />
+                      ) : (
+                      <div key={card.id} className="lg:col-span-2 my-1">
                       <OwnedCardBadge
-                        key={card.id}
                         card={card}
                         deck={deck}
-                        onRemoved={(id) => setDeckCards((prev) => prev.filter((c) => c.id !== id))}
+                        defaultExpanded
+                        onCollapse={() => setOpenCardId(null)}
+                        onRemoved={(id) => {
+                          setOpenCardId(null);
+                          setDeckCards((prev) => prev.filter((c) => c.id !== id));
+                        }}
                         // A copy moved out stays here: the card is still on this deck's list
                         onUpdated={(u) => setDeckCards((prev) => prev.map((c) => (c.id === u.id ? u : c)))}
                         onAdded={(added, afterId) =>
@@ -466,7 +501,14 @@ export default function DecksPage() {
                           })
                         }
                       />
+                      </div>
+                      )
+                    )}
+                    </div>
+                    )}
+                    </section>
                     ))}
+                    </div>
                   </div>
                 ))}
             </div>
