@@ -74,9 +74,28 @@ export function createDeck(name: string, color: string, format?: string, descrip
 
 export function updateDeck(
   id: number,
-  update: { name?: string; color?: string; format?: string | null; description?: string | null }
+  update: {
+    name?: string;
+    color?: string;
+    format?: string | null;
+    description?: string | null;
+    /** null clears the commander */
+    commander_scryfall_id?: string | null;
+  }
 ): Promise<Deck> {
   return req(`/decks/${id}`, { method: "PATCH", body: JSON.stringify(update) });
+}
+
+/** A card deck_id uses that is stored in holder_deck_id. */
+export interface DeckLink {
+  deck_id: number;
+  holder_deck_id: number;
+  scryfall_id: string;
+  name: string | null;
+}
+
+export function getDeckLinks(): Promise<DeckLink[]> {
+  return req("/decks/links");
 }
 
 /** For every printing on at least one deck list, keyed by scryfall_id. */

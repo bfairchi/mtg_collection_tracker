@@ -1,4 +1,5 @@
 """Small in-place SQLite upgrades for databases created by older versions."""
+import random
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Connection, Engine
 
@@ -9,6 +10,17 @@ DEFAULT_DECK_COLORS = [
     "#e94560", "#3b82f6", "#22c55e", "#f59e0b", "#a855f7",
     "#14b8a6", "#ec4899", "#f97316", "#84cc16", "#6366f1",
 ]
+
+
+def pick_free_color(used: set[str]) -> str:
+    """First preset color no deck uses, else a random unused one. `used` is lowercase."""
+    for c in DEFAULT_DECK_COLORS:
+        if c not in used:
+            return c
+    while True:
+        c = f"#{random.randrange(0x1000000):06x}"
+        if c not in used:
+            return c
 
 
 def _deck_cards_by_printing(conn: Connection) -> None:
@@ -53,15 +65,25 @@ def run(engine: Engine) -> None:
     insp = inspect(engine)
     with engine.begin() as conn:
         _deck_cards_by_printing(conn)
-        if "color" not in {c["name"] for c in insp.get_columns("decks")}:
-            conn.execute(text("ALTER TABLE decks ADD COLUMN color VARCHAR"))
+        deck_cols = {c["name"] for c in insp.get_columns("decks")}
+        for col, sql_type in (
+            ("color", "VARCHAR"),
+            ("commander_scryfall_id", "VARCHAR"),
+            ("commander_name", "VARCHAR"),
+            ("commander_image", "VARCHAR"),
+        ):
+            if col not in deck_cols:
+                conn.execute(text(f"ALTER TABLE decks ADD COLUMN {col} {sql_type}"))
 
         # Give every deck without a color one from the palette
         uncolored = conn.execute(text("SELECT id FROM decks WHERE color IS NULL ORDER BY id")).fetchall()
         if uncolored:
-            used = conn.execute(text("SELECT COUNT(*) FROM decks WHERE color IS NOT NULL")).scalar() or 0
-            for i, (deck_id,) in enumerate(uncolored):
-                color = DEFAULT_DECK_COLORS[(used + i) % len(DEFAULT_DECK_COLORS)]
+            used = {
+                c.lower() for (c,) in conn.execute(text("SELECT color FROM decks WHERE color IS NOT NULL"))
+            }
+            for (deck_id,) in uncolored:
+                color = pick_free_color(used)
+                used.add(color)
                 conn.execute(text("UPDATE decks SET color = :c WHERE id = :id"), {"c": color, "id": deck_id})
 
         # Printings physically in a deck are on that deck's list

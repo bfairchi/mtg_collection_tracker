@@ -145,6 +145,10 @@ class Deck(Base):
     format = Column(String)              # commander, modern, standard, etc.
     description = Column(Text)
     color = Column(String)               # hex like "#e94560"; card borders use it
+    # Commander decks: the chosen commander printing, with name and art kept for the deck row
+    commander_scryfall_id = Column(String)
+    commander_name = Column(String)
+    commander_image = Column(String)     # Scryfall art_crop URL
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
 

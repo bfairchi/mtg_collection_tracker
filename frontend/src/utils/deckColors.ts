@@ -6,8 +6,19 @@ export const DECK_COLORS = [
   "#14b8a6", "#ec4899", "#f97316", "#84cc16", "#6366f1",
 ];
 
-/** First preset no deck uses yet, so a new deck stands out from the others. */
+/** First preset no deck uses yet; once all are taken, a random unused color. */
 export function nextDeckColor(decks: Pick<Deck, "color">[]): string {
   const used = new Set(decks.map((d) => d.color?.toLowerCase()));
-  return DECK_COLORS.find((c) => !used.has(c)) ?? DECK_COLORS[decks.length % DECK_COLORS.length];
+  const preset = DECK_COLORS.find((c) => !used.has(c));
+  if (preset) return preset;
+  let c: string;
+  do {
+    c = `#${Math.floor(Math.random() * 0x1000000).toString(16).padStart(6, "0")}`;
+  } while (used.has(c));
+  return c;
+}
+
+/** True when another deck already has this color (each deck's color is unique). */
+export function colorTaken(color: string, usedColors: string[]): boolean {
+  return usedColors.some((c) => c.toLowerCase() === color.toLowerCase());
 }

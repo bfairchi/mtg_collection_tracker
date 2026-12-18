@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from models import Deck, DeckCard, OwnedCard
 from schemas import DeckCreate, DeckOut, DeckUpdate, OwnedCardOut
-from services.deck_lists import DECK_PREFIX, ensure_listed
+from services.deck_lists import DECK_PREFIX, check_color_free, deck_card_counts, deck_links, ensure_listed
 
 router = APIRouter(prefix="/decks", tags=["decks"])
 
@@ -20,7 +20,13 @@ def _get_deck(db: Session, deck_id: int) -> Deck:
 
 @router.get("/", response_model=list[DeckOut])
 def list_decks(db: Session = Depends(get_db)):
-    return db.query(Deck).order_by(Deck.name).all()
+    counts = deck_card_counts(db)
+    return [_out(d, counts) for d in db.query(Deck).order_by(Deck.name).all()]
+
+
+def _out(deck: Deck, counts: dict[int, tuple[int, int]]) -> DeckOut:
+    stored, total = counts.get(deck.id, (0, 0))
+    return DeckOut.model_validate(deck).model_copy(update={"card_count": stored, "total_count": total})
 
 
 @router.post("/", response_model=DeckOut, status_code=201)
@@ -31,6 +37,8 @@ def create_deck(deck: DeckCreate, db: Session = Depends(get_db)):
     existing = db.query(Deck).filter(Deck.name == deck.name).first()
     if existing:
         return existing  # idempotent: return existing deck if name matches
+    check_color_free(db, deck.color)
+    deck.color = deck.color.lower()
     db_deck = Deck(**deck.model_dump())
     db.add(db_deck)
     db.commit()
@@ -51,13 +59,33 @@ def update_deck(deck_id: int, update: DeckUpdate, db: Session = Depends(get_db))
             {OwnedCard.location_name: f"{DECK_PREFIX}{new_name}"}, synchronize_session=False
         )
         deck.name = new_name
+    if "commander_scryfall_id" in changes:
+        sid = changes.pop("commander_scryfall_id")
+        if sid is None:
+            deck.commander_scryfall_id = deck.commander_name = deck.commander_image = None
+        else:
+            card = db.query(OwnedCard).filter(OwnedCard.scryfall_id == sid).first()
+            if not card:
+                raise HTTPException(status_code=404, detail="You don't own that card")
+            deck.commander_scryfall_id = sid
+            deck.commander_name = card.name
+            deck.commander_image = card.image_uri_art_crop or card.image_uri_normal
+    if changes.get("color"):
+        check_color_free(db, changes["color"], exclude_deck_id=deck.id)
+        changes["color"] = changes["color"].lower()
     for field, value in changes.items():
         if field == "color" and value is None:
             continue  # a deck always keeps a color
         setattr(deck, field, value)
     db.commit()
     db.refresh(deck)
-    return deck
+    return _out(deck, deck_card_counts(db))
+
+
+@router.get("/links")
+def links_between_decks(db: Session = Depends(get_db)):
+    """Cards each deck uses that are stored in another deck (see deck_links)."""
+    return deck_links(db)
 
 
 @router.get("/memberships")

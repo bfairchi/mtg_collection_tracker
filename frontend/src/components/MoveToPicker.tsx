@@ -159,8 +159,8 @@ export default function MoveToPicker({ currentLocationName, maxQuantity = 1, dis
       notifyDecksChanged();
       await onSelect({ location_type: "deck", location_name: `${DECK_PREFIX}${deck.name}` }, count);
       close();
-    } catch {
-      toast.error("Failed to create deck");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to create deck");
     } finally {
       setBusy(false);
     }

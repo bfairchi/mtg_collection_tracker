@@ -4,8 +4,8 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from models import Deck, DeckCard, OwnedCard
-from migrations import DEFAULT_DECK_COLORS
 from schemas import HEX_COLOR, OwnedCardCreate
+from services.deck_lists import check_color_free, free_color
 from services.importer import parse_list, resolve
 from services.scryfall import flatten_card
 
@@ -168,7 +168,9 @@ async def import_deck(req: ImportRequest, db: Session = Depends(get_db)):
     # --- Commit: replace the deck's contents with the resolved list ---
     deck = db.query(Deck).filter(Deck.name == deck_name).first()
     if deck is None:
-        color = req.color or DEFAULT_DECK_COLORS[db.query(Deck).count() % len(DEFAULT_DECK_COLORS)]
+        if req.color:
+            check_color_free(db, req.color)
+        color = (req.color or free_color(db)).lower()
         deck = Deck(name=deck_name, color=color)
         db.add(deck)
         db.flush()
